@@ -8,6 +8,7 @@ window.ReelLane = {
     label(verdict) {
       if (verdict === "aired") return "在播";
       if (verdict === "scrapped") return "废组";
+      if (verdict === "metered") return "计量";
       return "未定";
     },
     clock(text) {
@@ -26,12 +27,12 @@ window.ReelLane = {
           v-for="row in reels"
           :key="row.id"
           class="reel-card"
-          :class="{ on: row.id === selectedId, bad: row.verdict !== 'aired', good: row.verdict === 'aired' }"
+          :class="{ on: row.id === selectedId, bad: row.verdict === 'scrapped', good: row.verdict === 'aired', metered: row.verdict === 'metered' }"
           @click="$emit('pick', row)"
         >
           <span class="tick">{{ clock(row.received_at) }}</span>
           <strong>{{ row.reel_no }}</strong>
-          <em class="chip" :class="row.verdict === 'aired' ? 'good' : 'bad'">{{ label(row.verdict) }}</em>
+          <em class="chip" :class="row.verdict === 'aired' ? 'good' : (row.verdict === 'metered' ? 'metered' : 'bad')">{{ label(row.verdict) }}</em>
           <span class="meta">{{ row.pi_hex || '----' }} · {{ row.group_label || '未解' }} · {{ row.badge }}</span>
           <span class="ps">{{ row.ps_text || row.note || '没有备注' }}</span>
         </button>

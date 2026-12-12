@@ -1,14 +1,20 @@
-"""推进一条带轴。预览可播就写播出槽，否则写废组堆。两条路用同一笔连接提交。"""
+"""推进一条带轴。预览可播就写播出槽，否则写废组堆。两条路用同一笔连接提交。
+
+UECP 功率控制帧不走这套账：合规的只落功率针（带轴记一笔「计量」，不进播出槽），
+越限的由 PowerGate 在入口硬熔断，本帧连同整笔事务一起丢弃，正式播出册零净增。
+"""
 
 from __future__ import annotations
 
 from ribwave.config import Settings, isoformat, utc_now
+from ribwave.domain.group_codec import CodecError, GroupCodec, normalize_hex
 from ribwave.repos.air_repo import AirRepo
 from ribwave.repos.base import DeskConnection
 from ribwave.repos.reel_repo import ReelRepo
 from ribwave.repos.scrap_repo import ScrapRepo
 from ribwave.repos.staff_repo import StaffRepo
 from ribwave.usecases.faults import DeskFault
+from ribwave.usecases.power_gate import PowerGate
 from ribwave.usecases.preview_group import PreviewGroup
 
 LANES = {
@@ -26,6 +32,8 @@ class SubmitReel:
         self.air = AirRepo()
         self.scrap = ScrapRepo()
         self.staff = StaffRepo()
+        self.codec = GroupCodec()
+        self.gate = PowerGate(settings)
 
     def push(self, badge: str, reel_no: str, hex_body: str, note: str = "", when: str | None = None) -> dict:
         cleaned_no = (reel_no or "").strip()
@@ -35,8 +43,39 @@ class SubmitReel:
             raise DeskFault(400, "带号太长")
         moment = when or isoformat(utc_now())
         remark = (note or "").strip()[:200]
+
+        try:
+            power_view = self.codec.sniff_power_frame(hex_body)
+        except CodecError as exc:
+            raise DeskFault(422, exc.text) from exc
+        if power_view is not None:
+            # 硬熔断在独立连接里落红针后抛错；本调用不产生任何带轴/废组/播出行。
+            metering = self.gate.register(power_view, when=moment)
+            with DeskConnection(self.settings.db_path) as con:
+                reel = self.reels.insert(
+                    con,
+                    reel_no=cleaned_no,
+                    hex_body=normalize_hex(hex_body),
+                    note=remark,
+                    badge=badge,
+                    received_at=moment,
+                    verdict="metered",
+                    pi_hex="",
+                    group_label="功率控制帧",
+                    ps_text=f"{metering['site_code']} 幅值 {power_view['power_w']} 瓦（合规计量）",
+                )
+            return {
+                "reel": reel,
+                "on_air": None,
+                "scrap": None,
+                "preview": self._power_preview(power_view, metering, blocked=False),
+                "power_frame": True,
+            }
+
         with DeskConnection(self.settings.db_path) as con:
             view = self.preview.run(con, hex_body)
+            site = str(view.get("site_code") or "").upper()
+            self.gate.assert_air_allowed(site)
             person = self.staff.get_by_badge(con, badge)
             lane = LANES.get(str(person["desk"]), "未排班") if person else "未排班"
             segment_addr, segment_text = _segment(view)
@@ -92,7 +131,25 @@ class SubmitReel:
                 )
                 piled = ticket.as_dict()
                 piled["reel_no"] = cleaned_no
-        return {"reel": reel, "on_air": aired, "scrap": piled, "preview": view}
+        return {"reel": reel, "on_air": aired, "scrap": piled, "preview": view, "power_frame": False}
+
+    def _power_preview(self, view: dict, metering: dict, blocked: bool) -> dict:
+        site = str(view.get("site_code") or "").upper()
+        watts = int(view.get("power_w") or 0)
+        return {
+            "parsed": True,
+            "airable": False,
+            "reasons": [],
+            "normalized": "",
+            "power_frame": {
+                "site_code": site,
+                "site_name": metering["site_name"],
+                "power_w": watts,
+                "licensed_w": metering["needle"]["licensed_w"],
+                "over": False,
+                "blocked": blocked,
+            },
+        }
 
 
 def _segment(view: dict) -> tuple[int, str]:

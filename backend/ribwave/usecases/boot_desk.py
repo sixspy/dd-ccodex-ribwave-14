@@ -13,6 +13,7 @@ from ribwave.repos.pi_repo import PiRepo
 from ribwave.repos.power_repo import PowerRepo
 from ribwave.repos.staff_repo import StaffRepo
 from ribwave.security.passwords import hash_pin
+from ribwave.usecases.power_gate import PowerGate
 from ribwave.usecases.submit_reel import SubmitReel
 
 
@@ -26,6 +27,7 @@ class BootDesk:
         self.codec = GroupCodec()
 
     def ensure(self) -> None:
+        PowerGate.reset()
         with DeskConnection(self.settings.db_path) as con:
             if self.staff.count(con) > 0:
                 return

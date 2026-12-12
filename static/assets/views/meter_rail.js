@@ -33,10 +33,10 @@ window.MeterRail = {
       <section class="rail-block">
         <header class="rail-head"><p class="eyebrow">右轨</p><h2>发射功率针</h2></header>
         <div class="rail-scroll">
-          <article v-for="needle in power" :key="needle.site_code" class="needle" :class="{ hot: needle.over }">
+          <article v-for="needle in power" :key="needle.site_code" class="needle" :class="{ hot: needle.over, latched: needle.blocked }">
             <header>
               <strong>{{ needle.site_name }}</strong>
-              <span>{{ needle.alarm }}</span>
+              <span>{{ needle.alarm }}<em v-if="needle.blocked" class="latch-tag">禁播</em></span>
             </header>
             <div class="sub">{{ needle.needle_w }} / {{ needle.licensed_w }} 瓦 · 驻波 {{ needle.vswr }}</div>
             <div class="well"><span :style="{ width: width(needle) }"></span></div>

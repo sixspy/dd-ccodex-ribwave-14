@@ -22,7 +22,7 @@ from ribwave.domain.crc16 import RdsCheckword
 from ribwave.domain.models import BlockReport, RdsGroup, Reason
 from ribwave.domain.pty_names import pty_name
 from ribwave.domain.radiotext import read_radiotext, text_fields
-from ribwave.domain.uecp_frame import MEC_PI, UecpError, parse_frame
+from ribwave.domain.uecp_frame import MEC_PI, MEC_POWER, UecpError, parse_frame
 
 
 class CodecError(Exception):
@@ -67,6 +67,23 @@ class GroupCodec:
         if len(normalized) < 16:
             raise CodecError("SHORT_GROUP", "不足四块，组不起来", {"normalized": normalized})
         raise CodecError("HEX_GARBAGE", "长度对不上四块，也不是 UECP 帧", {"normalized": normalized})
+
+    def sniff_power_frame(self, text: str) -> dict | None:
+        """只认 UECP 功率控制帧。非功率帧返 None，残帧抛 CodecError 走正常预览。"""
+
+        normalized = normalize_hex(text)
+        if not normalized or not normalized.startswith("FE"):
+            return None
+        try:
+            raw = bytes.fromhex(normalized)
+            view = parse_frame(raw)
+        except ValueError as exc:
+            raise CodecError("HEX_GARBAGE", "UECP 十六进制读不断") from exc
+        except UecpError as exc:
+            raise CodecError(exc.code, exc.text, exc.extra) from exc
+        if view.get("mec") != MEC_POWER:
+            return None
+        return view
 
     def render(self, group: RdsGroup) -> str:
         parts = [f"{info:04X}{check:03X}" for info, check in zip(group.blocks, group.checks)]

@@ -4,7 +4,11 @@
 要写成 0xFD 再跟原字节异或 0x20 的那一字节。
 校验覆盖地址、序号、长度和报文，不含起始和停止。
 
-这一版台子只把节目识别元素（MEC 0x01，数据两字节）折成一组 0A。
+这一版台子接两种元素：
+- 节目识别元素（MEC 0x01，数据两字节）折成一组 0A；
+- 发射功率控制元素（MEC 0x1E，数据六字节）：前四字节是台址 ASCII，
+  后两字节是幅值位段大端读数（瓦）。它只驱动功率针和禁播闸门，
+  本身不是播出内容，永远不折 RDS 分组、永远不进正式播出册。
 其它元素保留帧头供预览，不假装解出了没有实现的报文体。
 """
 
@@ -16,6 +20,10 @@ STA = 0xFE
 STP = 0xFF
 ESC = 0xFD
 MEC_PI = 0x01
+MEC_POWER = 0x1E
+POWER_SITE_LEN = 4
+POWER_AMP_LEN = 2
+POWER_DATA_LEN = POWER_SITE_LEN + POWER_AMP_LEN
 STUFFED = {STA, STP, ESC}
 
 
@@ -62,6 +70,18 @@ def build_frame(addr: int, sqc: int, mec: int, dsn: int, psn: int, data: bytes) 
     crc = UecpCrc16().compute(head)
     body = head + bytes(((crc >> 8) & 0xFF, crc & 0xFF))
     return bytes((STA,)) + stuff(body) + bytes((STP,))
+
+
+def build_power_frame(addr: int, sqc: int, site_code: str, amplitude_w: int) -> bytes:
+    """造一帧发射功率控制元素（MEC 0x1E），供台面压测和回归使用。"""
+
+    site = (site_code or "").strip().upper().encode("ascii", errors="replace")[:POWER_SITE_LEN]
+    site = site.ljust(POWER_SITE_LEN, b"?")
+    watts = int(amplitude_w)
+    if not 0 <= watts <= 0xFFFF:
+        raise UecpError("UECP_POWER", "功率幅值位段只收 0..65535 瓦")
+    data = site + bytes(((watts >> 8) & 0xFF, watts & 0xFF))
+    return build_frame(addr, sqc, MEC_POWER, 0, 0, data)
 
 
 def _take_frame(raw: bytes) -> bytes:
@@ -119,10 +139,19 @@ def parse_frame(raw: bytes) -> dict:
         raise UecpError("UECP_CRC", "UECP 帧校验对不上", {"uecp": view})
     if len(message) < 3:
         raise UecpError("UECP_MEC", "报文还没写到数据集和节目号", {"uecp": view})
-    view["mec_name"] = "节目识别" if message[0] == MEC_PI else "未接入元素"
     if message[0] == MEC_PI:
+        view["mec_name"] = "节目识别"
         data = message[3:]
         if len(data) != 2:
             raise UecpError("UECP_MEC", "节目识别元素要正好两字节", {"uecp": view})
         view["pi"] = (data[0] << 8) | data[1]
+    elif message[0] == MEC_POWER:
+        view["mec_name"] = "功率控制"
+        data = message[3:]
+        if len(data) != POWER_DATA_LEN:
+            raise UecpError("UECP_MEC", "功率控制元素要台址四字节加幅值两字节", {"uecp": view})
+        view["site_code"] = bytes(data[0:POWER_SITE_LEN]).decode("ascii", errors="replace").rstrip("?").strip()
+        view["power_w"] = (data[POWER_SITE_LEN] << 8) | data[POWER_SITE_LEN + 1]
+    else:
+        view["mec_name"] = "未接入元素"
     return view

@@ -47,5 +47,14 @@ class PiRepo:
     def get(self, con: DeskConnection, pi_hex: str) -> dict | None:
         return con.one("SELECT * FROM pi_catalog WHERE pi_hex = ?", (pi_hex.upper(),))
 
+    def license_for_site(self, con: DeskConnection, site_code: str) -> int | None:
+        row = con.one(
+            "SELECT MIN(licensed_erp_w) AS watts FROM pi_catalog WHERE site_code = ?",
+            (str(site_code).upper(),),
+        )
+        if row is None or row["watts"] is None:
+            return None
+        return int(row["watts"])
+
     def list_all(self, con: DeskConnection) -> list[dict]:
         return con.all("SELECT * FROM pi_catalog ORDER BY pi_hex")

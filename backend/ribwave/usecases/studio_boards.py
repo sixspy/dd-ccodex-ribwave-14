@@ -17,6 +17,7 @@ from ribwave.repos.pi_repo import PiRepo
 from ribwave.repos.power_repo import PowerRepo
 from ribwave.repos.reel_repo import ReelRepo
 from ribwave.repos.scrap_repo import ScrapRepo
+from ribwave.usecases.power_gate import PowerGate
 
 
 class StudioBoards:
@@ -57,7 +58,10 @@ class StudioBoards:
 
     def power_needles(self) -> list[dict]:
         with DeskConnection(self.settings.db_path) as con:
-            return [needle.as_dict() for needle in self.power.list_latest(con)]
+            needles = [needle.as_dict() for needle in self.power.list_latest(con)]
+        for row in needles:
+            row["blocked"] = PowerGate.is_blocked(row["site_code"])
+        return needles
 
 
 def _assemble(slots: list[AirSlot]) -> tuple[dict[str, PsBuffer], dict[str, AfPlan], dict[tuple[str, str], RtBuffer]]:

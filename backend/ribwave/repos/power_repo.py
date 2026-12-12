@@ -57,6 +57,9 @@ class PowerRepo:
             return None
         return PowerNeedle.from_mapping(row)
 
+    def site_row(self, con: DeskConnection, site_code: str) -> dict | None:
+        return con.one("SELECT DISTINCT site_code, site_name FROM tx_power WHERE site_code = ?", (site_code,))
+
     def list_latest(self, con: DeskConnection) -> list[PowerNeedle]:
         rows = con.all("SELECT * FROM tx_power ORDER BY sampled_at DESC, id DESC")
         seen: set[str] = set()

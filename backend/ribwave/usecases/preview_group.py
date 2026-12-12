@@ -9,9 +9,11 @@ from __future__ import annotations
 from ribwave.config import Settings
 from ribwave.domain.group_codec import CodecError, GroupCodec, normalize_hex
 from ribwave.domain.models import Reason
+from ribwave.domain.uecp_frame import MEC_POWER
 from ribwave.repos.base import DeskConnection
 from ribwave.repos.pi_repo import PiRepo
 from ribwave.repos.power_repo import PowerRepo
+from ribwave.usecases.power_gate import PowerGate
 
 CRC_LABEL = {
     "computed": "作曲台现算",
@@ -28,6 +30,17 @@ class PreviewGroup:
 
     def run(self, con: DeskConnection, hex_body: str) -> dict:
         normalized = normalize_hex(hex_body)
+        try:
+            power_view = self.codec.sniff_power_frame(hex_body)
+        except CodecError as exc:
+            extra = exc.extra or {}
+            return _blank(
+                [Reason(exc.code, exc.text)],
+                normalized=str(extra.get("normalized") or normalized),
+                uecp=extra.get("uecp"),
+            )
+        if power_view is not None:
+            return self._preview_power(con, power_view, normalized)
         try:
             group = self.codec.parse(hex_body)
         except CodecError as exc:
@@ -99,6 +112,51 @@ class PreviewGroup:
         payload["reasons"] = [reason.as_dict() for reason in reasons]
         return payload
 
+    def _preview_power(self, con: DeskConnection, view: dict, normalized: str) -> dict:
+        """功率控制帧的只读预判：只看执照底数，不落针、不解锁、不写任何账。"""
+
+        site = str(view.get("site_code") or "").upper()
+        watts = int(view.get("power_w") or 0)
+        reasons: list[Reason] = []
+        site_row = self.power.site_row(con, site)
+        licensed = self.programs.license_for_site(con, site)
+        site_name = str(site_row["site_name"]) if site_row else ""
+        if site_row is None or licensed is None:
+            reasons.append(Reason("POWER_SITE_UNKNOWN", f"功率帧台址 {site or '空白'} 不在发射台台账里"))
+            over = False
+        else:
+            over = watts > int(licensed)
+            if over:
+                reasons.append(
+                    Reason(
+                        "POWER_OVER",
+                        f"功率硬熔断：{site_name}（{site}）幅值 {watts} 瓦冲破执照 {int(licensed)} 瓦，本帧丢弃不入册",
+                    )
+                )
+        if not over and not reasons and PowerGate.is_blocked(site):
+            reasons.append(
+                Reason("POWER_BLOCKED", f"{site} 台址仍在越阈粘滞禁播中，本合规帧核准后才解除")
+            )
+        payload = _blank(reasons, normalized=normalized, uecp=view)
+        payload["power_frame"] = {
+            "site_code": site,
+            "site_name": site_name,
+            "power_w": watts,
+            "licensed_w": licensed,
+            "over": over,
+            "blocked": PowerGate.is_blocked(site),
+            "mec": MEC_POWER,
+        }
+        payload["power"] = {
+            "site_code": site,
+            "site_name": site_name,
+            "needle_w": watts,
+            "licensed_w": licensed or 0,
+            "alarm": "超执照" if over else "平稳",
+            "ratio": round(watts / licensed, 3) if licensed else 0,
+        }
+        return payload
+
 
 def _blank(reasons: list[Reason], normalized: str = "", uecp: dict | None = None, parsed: bool = False) -> dict:
     return {
@@ -131,4 +189,5 @@ def _blank(reasons: list[Reason], normalized: str = "", uecp: dict | None = None
         "clock": None,
         "uecp": uecp,
         "power": None,
+        "power_frame": None,
     }
